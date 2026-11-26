@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Cyber Tower Stack</title>
+<style>
+  * { box-sizing: border-box; touch-action: manipulation; user-select: none; -webkit-tap-highlight-color: transparent; }
+  body { margin: 0; background: #090d16; color: #fff; font-family: Arial, sans-serif; display: flex; justify-content: center; align-items: center; min-height: 100vh; overflow: hidden; }
+  .wrap { position: relative; width: 100%; max-width: 420px; height: 100vh; max-height: 750px; background: #111827; border: 2px solid #38bdf8; border-radius: 16px; overflow: hidden; box-shadow: 0 10px 35px rgba(0,0,0,0.8); }
+  canvas { display: block; width: 100%; height: 100%; cursor: pointer; }
+  .hud { position: absolute; top: 16px; left: 0; width: 100%; text-align: center; pointer-events: none; }
+  .top-bar { display: flex; justify-content: space-between; padding: 0 18px; font-size: 14px; font-weight: bold; color: #94a3b8; }
+  .gems { color: #fbbf24; }
+  .score { font-size: 50px; font-weight: bold; color: #fff; text-shadow: 0 4px 12px rgba(56,189,248,0.6); line-height: 1; margin-top: 4px; }
+  .combo { font-size: 16px; font-weight: bold; color: #fbbf24; margin-top: 4px; height: 20px; }
+  
+  .overlay { position: absolute; inset: 0; background: rgba(9, 13, 22, 0.85); display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; padding: 20px; z-index: 10; }
+  .title { font-size: 32px; font-weight: bold; color: #38bdf8; margin-bottom: 8px; text-transform: uppercase; letter-spacing: 2px; }
+  .sub { font-size: 15px; color: #cbd5e1; margin-bottom: 20px; }
+  
+  .btn { width: 240px; background: linear-gradient(90deg, #0284c7, #38bdf8); color: #090d16; border: none; padding: 14px; border-radius: 28px; font-size: 17px; font-weight: bold; cursor: pointer; box-shadow: 0 5px 18px rgba(56,189,248,0.4); margin-bottom: 10px; }
+  .btn:active { transform: scale(0.96); }
+  .revive-btn { background: linear-gradient(90deg, #10b981, #059669); color: #fff; box-shadow: 0 5px 18px rgba(16,185,129,0.4); }
+  
+  .skins { display: flex; gap: 8px; margin-top: 14px; }
+  .skin-btn { background: #1e293b; border: 2px solid #334155; color: #fff; padding: 8px 10px; border-radius: 10px; font-size: 12px; font-weight: bold; cursor: pointer; }
+  .skin-btn.active { border-color: #38bdf8; background: #0f172a; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+
+<div class="wrap">
+  <canvas id="c" width="420" height="750"></canvas>
+  <div class="hud">
+    <div class="top-bar">
+      <span>BEST: <span id="bst">0</span></span>
+      <span class="gems">💎 <span id="gms">0</span></span>
+    </div>
+    <div class="score" id="sc">0</div>
+    <div class="combo" id="cmb"></div>
+  </div>
+
+  <div class="overlay" id="ui">
+    <div class="title" id="uiTitle">Cyber Tower</div>
+    <div class="sub" id="uiSub">Tap to stack blocks & earn gems!</div>
+    <button class="btn revive-btn hidden" id="revBtn" onclick="doRevive()">📺 CONTINUE (2ND CHANCE)</button>
+    <button class="btn" onclick="startGame()">PLAY</button>
+    <div class="skins" id="skinBox"></div>
+  </div>
+</div>
+
+<script>
+  var cvs = document.getElementById("c"), ctx = cvs.getContext("2d");
+  var W = 420, H = 750, boxH = 32;
+  var stack = [], debris = [], cur = null;
+  var score = 0, best = parseInt(localStorage.getItem("twBest2") || "0");
+  var gems = parseInt(localStorage.getItem("twGems") || "0");
+  var unlocked = [true, false, false];
+  try {
+    var savedSkins = JSON.parse(localStorage.getItem("twSkins"));
+    if (Array.isArray(savedSkins)) unlocked = savedSkins;
+  } catch(e) {}
+  var curSkin = parseInt(localStorage.getItem("twCurSkin") || "0");
+  var combo = 0, camY = 0, targetCamY = 0, running = false, usedRevive = false, audioCtx = null;
+
+  var skinData = [
+    { name: "Neon", cost: 0, baseHue: 195, step: 11 },
+    { name: "Gold", cost: 50, baseHue: 42, step: 4 },
+    { name: "Cyber", cost: 150, baseHue: 280, step: 14 }
+  ];
+
+  function updateHud() {
+    document.getElementById("bst").innerText = best;
+    document.getElementById("gms").innerText = gems;
+  }
+
+  function saveState() {
+    localStorage.setItem("twBest2", best);
+    localStorage.setItem("twGems", gems);
+    localStorage.setItem("twSkins", JSON.stringify(unlocked));
+    localStorage.setItem("twCurSkin", curSkin);
+    updateHud();
+  }
+
+  function renderSkins() {
+    var box = document.getElementById("skinBox"), html = "";
+    for (var i = 0; i < skinData.length; i++) {
+      var cls = curSkin === i ? "skin-btn active" : "skin-btn";
+      var label = unlocked[i] ? skinData[i].name : skinData[i].name + " (💎" + skinData[i].cost + ")";
+      html += '<button class="' + cls + '" onclick="selectSkin(' + i + ')">' + label + '</button>';
+    }
+    box.innerHTML = html;
+  }
+
+  function selectSkin(i) {
+    if (unlocked[i]) {
+      curSkin = i;
+    } else if (gems >= skinData[i].cost) {
+      gems -= skinData[i].cost;
+      unlocked[i] = true;
+      curSkin = i;
+      tone(780);
+    }
+    saveState();
+    renderSkins();
+  }
+
+  function tone(freq) {
+    try {
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      var o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.frequency.value = freq;
+      g.gain.setValueAtTime(0.08, audioCtx.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.12);
+      o.connect(g); g.connect(audioCtx.destination);
+      o.start(); o.stop(audioCtx.currentTime + 0.12);
+    } catch(e) {}
+  }
+
+  function getColor(idx) {
+    var s = skinData[curSkin] || skinData[0];
+    var hue = (s.baseHue + idx * s.step) % 360;
+    return "hsl(" + hue + ", 85%, 55%)";
+  }
+
+  function spawnBlock() {
+    var prev = stack[stack.length - 1];
+    var dir = stack.length % 2 === 0 ? 1 : -1;
+    var speed = Math.min(7.5, 2.8 + stack.length * 0.14);
+    cur = { x: dir === 1 ? -prev.w : W, y: prev.y - boxH, w: prev.w, dir: dir, speed: speed, color: getColor(stack.length) };
+  }
+
+  function startGame() {
+    stack = [{ x: 110, y: H - 120, w: 200, color: getColor(0) }];
+    debris = []; score = 0; combo = 0; camY = 0; targetCamY = 0; usedRevive = false;
+    document.getElementById("sc").innerText = "0";
+    document.getElementById("cmb").innerText = "";
+    document.getElementById("revBtn").classList.add("hidden");
+    document.getElementById("ui").classList.add("hidden");
+    running = true;
+    spawnBlock();
+  }
+
+  function doRevive() {
+    usedRevive = true;
+    document.getElementById("ui").classList.add("hidden");
+    running = true;
+    spawnBlock();
+  }
+
+  function dropBlock() {
+    if (!running || !cur) return;
+    var prev = stack[stack.length - 1];
+    var diff = cur.x - prev.x;
+
+    if (Math.abs(diff) >= cur.w) {
+      debris.push({ x: cur.x, y: cur.y, w: cur.w, vy: 0, color: cur.color });
+      cur = null; running = false; tone(150);
+      if (score > best) best = score;
+      saveState();
+      setTimeout(function() {
+        document.getElementById("uiTitle").innerText = "GAME OVER";
+        document.getElementById("uiSub").innerText = "Score: " + score + "  |  Best: " + best;
+        if (!usedRevive && score > 0) document.getElementById("revBtn").classList.remove("hidden");
+        else document.getElementById("revBtn").classList.add("hidden");
+        renderSkins();
+        document.getElementById("ui").classList.remove("hidden");
+      }, 450);
+      return;
+    }
+
+    if (Math.abs(diff) <= 6) {
+      cur.x = prev.x; combo++; gems += 2;
+      if (combo >= 3 && cur.w < 240) {
+        cur.w = Math.min(240, cur.w + 14);
+        cur.x = Math.max(0, Math.min(W - cur.w, cur.x - 7));
+      }
+      document.getElementById("cmb").innerText = combo > 1 ? "PERFECT x" + combo + "! (+2💎)" : "PERFECT! (+2💎)";
+      tone(440 + combo * 45);
+    } else {
+      combo = 0; gems += 1;
+      document.getElementById("cmb").innerText = "";
+      var cutW = Math.abs(diff), newW = cur.w - cutW;
+      var debX = diff > 0 ? cur.x + newW : cur.x;
+      debris.push({ x: debX, y: cur.y, w: cutW, vy: 0, color: cur.color });
+      if (diff < 0) cur.x = prev.x;
+      cur.w = newW; tone(320);
+    }
+
+    saveState();
+    stack.push({ x: cur.x, y: cur.y, w: cur.w, color: cur.color });
+    score++;
+    document.getElementById("sc").innerText = score;
+    if (stack.length > 7) targetCamY = (stack.length - 7) * boxH;
+    spawnBlock();
+  }
+
+  cvs.addEventListener("pointerdown", function(e) { e.preventDefault(); dropBlock(); });
+  window.addEventListener("keydown", function(e) { if (e.code === "Space") dropBlock(); });
+
+  function loop() {
+    ctx.fillStyle = "#111827";
+    ctx.fillRect(0, 0, W, H);
+    camY += (targetCamY - camY) * 0.12;
+
+    if (running && cur) {
+      cur.x += cur.dir * cur.speed;
+      if (cur.x + cur.w > W) { cur.x = W - cur.w; cur.dir = -1; }
+      if (cur.x < 0) { cur.x = 0; cur.dir = 1; }
+    }
+
+    ctx.save();
+    ctx.translate(0, camY);
+    for (var i = 0; i < stack.length; i++) {
+      var b = stack[i];
+      ctx.fillStyle = b.color; ctx.fillRect(b.x, b.y, b.w, boxH - 2);
+      ctx.fillStyle = "rgba(255,255,255,0.2)"; ctx.fillRect(b.x, b.y, b.w, 5);
+    }
+    if (cur) {
+      ctx.fillStyle = cur.color; ctx.fillRect(cur.x, cur.y, cur.w, boxH - 2);
+      ctx.fillStyle = "rgba(255,255,255,0.3)"; ctx.fillRect(cur.x, cur.y, cur.w, 5);
+    }
+    for (var j = debris.length - 1; j >= 0; j--) {
+      var d = debris[j]; d.vy += 0.6; d.y += d.vy;
+      ctx.fillStyle = d.color; ctx.fillRect(d.x, d.y, d.w, boxH - 2);
+      if (d.y - camY > H + 100) debris.splice(j, 1);
+    }
+    ctx.restore();
+    requestAnimationFrame(loop);
+  }
+
+  updateHud();
+  renderSkins();
+  stack = [{ x: 110, y: H - 120, w: 200, color: getColor(0) }];
+  loop();
+</script>
+</body>
+</html>
